@@ -1,0 +1,1312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+  <meta name="description" content="Operation End Poverty - Collective Savings Management System"/>
+  <meta name="theme-color" content="#CC4400"/>
+  <meta name="apple-mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-title" content="OEP Savings"/>
+  <title>Operation End Poverty | Savings Manager</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    *{margin:0;padding:0;box-sizing:border-box;}
+    body{background:#F0F2F5;font-family:'Segoe UI',Arial,sans-serif;-webkit-tap-highlight-color:transparent;}
+    input,select,button,textarea{font-family:inherit;}
+    ::-webkit-scrollbar{width:6px;} ::-webkit-scrollbar-track{background:#f1f1f1;} ::-webkit-scrollbar-thumb{background:#CC4400;border-radius:3px;}
+    @media(max-width:768px){.desktop-sidebar{display:none!important;} .mobile-nav{display:flex!important;}}
+    @media(min-width:769px){.mobile-nav{display:none!important;} .desktop-sidebar{display:flex!important;}}
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const {useState,useEffect,useRef}=React;
+
+// ── SUPABASE SETUP ──────────────────────────────────────────────────────────
+const SUPA_URL="https://zbkhfufrvdzlxgybffnt.supabase.co";
+const SUPA_KEY="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inpia2hmdWZydmR6bHhneWJmZm50Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODIyNjE2MTcsImV4cCI6MjA5NzgzNzYxN30.lB5ieBoYs7s2uzlNwxx2L0eSBt-hSJv7TsKAfT2Vljo";
+const supa=supabase.createClient(SUPA_URL,SUPA_KEY);
+
+// Local cache for speed + Supabase for sync
+window.storage={
+  get:(k)=>{const v=localStorage.getItem(k);return v?{value:v}:null;},
+  set:(k,v)=>{localStorage.setItem(k,v);return true;}
+};
+
+// ── SUPABASE DATA FUNCTIONS ──────────────────────────────────────────────────
+async function dbLoad(){
+  try{
+    const[{data:members},{data:payments},{data:settings}]=await Promise.all([
+      supa.from("members").select("*").order("created_at",{ascending:true}),
+      supa.from("payments").select("*"),
+      supa.from("settings").select("*").limit(1),
+    ]);
+    const parsedMembers=members||[];
+    const parsedPayments={};
+    (payments||[]).forEach(p=>{
+      if(!parsedPayments[p.member_id])parsedPayments[p.member_id]={};
+      parsedPayments[p.member_id][p.month_key]=p.status;
+    });
+    const parsedSettings=(settings&&settings[0])?settings[0].data:{amount:200,period:"Monthly",startYear:new Date().getFullYear()};
+    // Cache locally
+    localStorage.setItem("oep_members",JSON.stringify(parsedMembers));
+    localStorage.setItem("oep_payments",JSON.stringify(parsedPayments));
+    localStorage.setItem("oep_settings",JSON.stringify(parsedSettings));
+    return{members:parsedMembers,payments:parsedPayments,settings:parsedSettings};
+  }catch(e){
+    console.error("DB load error:",e);
+    // Fall back to localStorage
+    const m=localStorage.getItem("oep_members");
+    const p=localStorage.getItem("oep_payments");
+    const s=localStorage.getItem("oep_settings");
+    return{
+      members:m?JSON.parse(m):[],
+      payments:p?JSON.parse(p):{},
+      settings:s?JSON.parse(s):{amount:200,period:"Monthly",startYear:new Date().getFullYear()}
+    };
+  }
+}
+
+async function dbSaveMembers(members){
+  localStorage.setItem("oep_members",JSON.stringify(members));
+  try{
+    // Delete all and reinsert (simple approach for small groups)
+    await supa.from("members").delete().neq("id","00000000-0000-0000-0000-000000000000");
+    if(members.length>0){
+      const rows=members.map(m=>({
+        id:m.id,name:m.name,phone:m.phone,momo:m.momo||"",
+        join_date:m.joinDate||"",password:m.password||"",
+        id_type:m.idType||"",id_number:m.idNumber||"",
+        id_image:m.idImage||"",created_at:new Date().toISOString()
+      }));
+      await supa.from("members").upsert(rows);
+    }
+  }catch(e){console.error("Save members error:",e);}
+}
+
+async function dbSavePayments(payments){
+  localStorage.setItem("oep_payments",JSON.stringify(payments));
+  try{
+    await supa.from("payments").delete().neq("id",0);
+    const rows=[];
+    Object.entries(payments).forEach(([memberId,monthMap])=>{
+      Object.entries(monthMap).forEach(([monthKey,status])=>{
+        rows.push({member_id:memberId,month_key:monthKey,status});
+      });
+    });
+    if(rows.length>0)await supa.from("payments").insert(rows);
+  }catch(e){console.error("Save payments error:",e);}
+}
+
+async function dbSaveSettings(settings){
+  localStorage.setItem("oep_settings",JSON.stringify(settings));
+  try{
+    await supa.from("settings").upsert({id:1,data:settings});
+  }catch(e){console.error("Save settings error:",e);}
+}
+
+const O="#CC4400",OL="#FF6622",DARK="#1A1A1A",GRAY="#6B7280",GREEN="#16A34A",RED="#DC2626",BLUE="#0369A1";
+const MONTHS=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const MONTHS_FULL=["January","February","March","April","May","June","July","August","September","October","November","December"];
+const ID_TYPES=["Ghana Card (NIA)","Voter ID","Passport","NHIS Card","Driver's Licence","Student ID","Other"];
+
+const fmtGHS=n=>`GH₵ ${Number(n||0).toLocaleString("en-GH",{minimumFractionDigits:2})}`;
+const hashPin=async p=>{const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(p));return Array.from(new Uint8Array(b)).map(x=>x.toString(16).padStart(2,"0")).join("");};
+
+function Avatar({name,size=40}){
+  const i=name?name.trim().split(" ").map(w=>w[0]).slice(0,2).join("").toUpperCase():"?";
+  const c=["#CC4400","#E07B00","#B45309","#7C3AED","#0369A1","#065F46"][name?name.charCodeAt(0)%6:0];
+  return <div style={{width:size,height:size,borderRadius:"50%",background:c,display:"flex",alignItems:"center",justifyContent:"center",color:"#fff",fontWeight:700,fontSize:size*.36,flexShrink:0,letterSpacing:0}}>{i}</div>;
+}
+
+function Card({children,style={}}){return <div style={{background:"#fff",borderRadius:16,padding:20,boxShadow:"0 2px 16px rgba(0,0,0,0.06)",marginBottom:16,...style}}>{children}</div>;}
+
+function Btn({children,onClick,color=O,outline=false,full=false,sm=false,disabled=false,icon=""}){
+  return <button onClick={onClick} disabled={disabled} style={{background:outline?"transparent":color,color:outline?color:"#fff",border:`2px solid ${color}`,borderRadius:10,padding:sm?"7px 16px":"11px 22px",fontWeight:700,fontSize:sm?13:14,cursor:disabled?"not-allowed":"pointer",width:full?"100%":"auto",opacity:disabled?.5:1,display:"inline-flex",alignItems:"center",gap:6,justifyContent:"center",transition:"opacity .2s"}}>{icon&&<span>{icon}</span>}{children}</button>;
+}
+
+function Input({label,value,onChange,type="text",placeholder="",hint=""}){
+  return(
+    <div style={{marginBottom:16}}>
+      {label&&<div style={{fontSize:12,fontWeight:700,color:GRAY,marginBottom:5,letterSpacing:.5,textTransform:"uppercase"}}>{label}</div>}
+      <input type={type} value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder}
+        style={{width:"100%",padding:"10px 14px",borderRadius:10,border:"1.5px solid #E5E7EB",fontSize:14,outline:"none",boxSizing:"border-box",background:"#FAFAFA",transition:"border .2s"}}
+        onFocus={e=>e.target.style.borderColor=O} onBlur={e=>e.target.style.borderColor="#E5E7EB"}/>
+      {hint&&<div style={{fontSize:11,color:GRAY,marginTop:4}}>{hint}</div>}
+    </div>
+  );
+}
+
+function Badge({label,color=O}){return <span style={{background:color+"22",color,fontSize:11,fontWeight:700,padding:"3px 10px",borderRadius:20,whiteSpace:"nowrap"}}>{label}</span>;}
+
+function Modal({title,children,onClose}){
+  return(
+    <div onClick={onClose} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",zIndex:1000,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+      <div onClick={e=>e.stopPropagation()} style={{background:"#fff",borderRadius:20,padding:24,width:"100%",maxWidth:480,maxHeight:"90vh",overflowY:"auto",boxShadow:"0 20px 60px rgba(0,0,0,0.2)"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:20}}>
+          <div style={{fontWeight:800,fontSize:18,color:DARK}}>{title}</div>
+          <button onClick={onClose} style={{background:"#F3F4F6",border:"none",borderRadius:"50%",width:32,height:32,cursor:"pointer",fontSize:16,display:"flex",alignItems:"center",justifyContent:"center"}}>✕</button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// ── LOGIN ─────────────────────────────────────────────────────────────────────
+function LoginScreen({onAdmin,onMember}){
+  const [mode,setMode]=useState(null);
+  const [pin,setPin]=useState("");
+  const [name,setName]=useState("");
+  const [pass,setPass]=useState("");
+  const [err,setErr]=useState("");
+  const [showP,setShowP]=useState(false);
+  const isFirst=!window.storage.get("oep_admin_pin");
+
+  async function tryAdmin(){
+    setErr("");
+    if(pin.length<4){setErr("PIN must be at least 4 digits");return;}
+    const h=await hashPin(pin);
+    const stored=window.storage.get("oep_admin_pin");
+    if(!stored){window.storage.set("oep_admin_pin",h);onAdmin();return;}
+    if(h===stored.value)onAdmin();
+    else{setErr("Wrong PIN. Try again.");setPin("");}
+  }
+
+  function tryMember(){
+    setErr("");
+    const members=JSON.parse((window.storage.get("oep_members")||{value:"[]"}).value);
+    const found=members.find(m=>m.name.toLowerCase().trim()===name.toLowerCase().trim());
+    if(!found){setErr("Member not found. Check your name.");return;}
+    if(!found.password){setErr("No password set. Ask your administrator.");return;}
+    if(found.password!==pass){setErr("Wrong password. Try again.");return;}
+    onMember(found);
+  }
+
+  return(
+    <div style={{minHeight:"100vh",background:`linear-gradient(135deg,#CC4400 0%,#FF8C42 60%,#FFF3CD 100%)`,display:"flex",alignItems:"center",justifyContent:"center",padding:20}}>
+      <div style={{width:"100%",maxWidth:420,background:"#fff",borderRadius:24,overflow:"hidden",boxShadow:"0 24px 64px rgba(0,0,0,0.18)"}}>
+        {/* Header */}
+        <div style={{background:`linear-gradient(135deg,${O},${OL})`,padding:"32px 32px 24px",textAlign:"center",position:"relative",overflow:"hidden"}}>
+          <div style={{position:"absolute",top:-40,right:-40,width:140,height:140,borderRadius:"50%",background:"rgba(255,255,255,0.08)"}}/>
+          <div style={{position:"absolute",bottom:-40,left:-20,width:100,height:100,borderRadius:"50%",background:"rgba(255,255,255,0.06)"}}/>
+          <div style={{fontSize:52,marginBottom:10}}>🌱</div>
+          <div style={{fontWeight:900,fontSize:20,color:"#fff",letterSpacing:.5}}>OPERATION END POVERTY</div>
+          <div style={{fontSize:13,color:"rgba(255,255,255,0.8)",marginTop:4}}>Collective Savings Manager</div>
+        </div>
+
+        <div style={{padding:"28px 32px 32px"}}>
+          {mode===null&&(
+            <div>
+              <div style={{fontSize:13,fontWeight:700,color:GRAY,textAlign:"center",marginBottom:20,letterSpacing:.5}}>SELECT YOUR ROLE TO CONTINUE</div>
+              <button onClick={()=>setMode("admin")}
+                style={{width:"100%",background:`linear-gradient(135deg,${O},${OL})`,border:"none",borderRadius:14,padding:"18px 20px",marginBottom:12,cursor:"pointer",display:"flex",alignItems:"center",gap:16,textAlign:"left"}}>
+                <div style={{fontSize:36}}>👨‍💼</div>
+                <div style={{flex:1}}>
+                  <div style={{fontWeight:800,fontSize:15,color:"#fff"}}>Administrator</div>
+                  <div style={{fontSize:12,color:"rgba(255,255,255,0.8)",marginTop:3}}>Full access — PIN protected</div>
+                </div>
+                <div style={{color:"rgba(255,255,255,0.7)",fontSize:20}}>→</div>
+              </button>
+              <button onClick={()=>setMode("member")}
+                style={{width:"100%",background:"#F9FAFB",border:"2px solid #E5E7EB",borderRadius:14,padding:"18px 20px",cursor:"pointer",display:"flex",alignItems:"center",gap:16,textAlign:"left"}}>
+                <div style={{fontSize:36}}>👤</div>
+                <div style={{flex:1}}>
+                  <div style={{fontWeight:800,fontSize:15,color:DARK}}>Member</div>
+                  <div style={{fontSize:12,color:GRAY,marginTop:3}}>View your savings & history</div>
+                </div>
+                <div style={{color:GRAY,fontSize:20}}>→</div>
+              </button>
+              <div style={{textAlign:"center",marginTop:24,fontSize:12,color:GRAY}}>Together we save. Together we rise. 🌱</div>
+            </div>
+          )}
+
+          {mode==="admin"&&(
+            <div>
+              <button onClick={()=>{setMode(null);setErr("");setPin("");}} style={{background:"none",border:"none",color:O,fontWeight:700,fontSize:13,cursor:"pointer",marginBottom:20,padding:0}}>← Back</button>
+              <div style={{textAlign:"center",marginBottom:24}}>
+                <div style={{fontSize:40,marginBottom:8}}>🔐</div>
+                <div style={{fontWeight:800,fontSize:18,color:DARK}}>{isFirst?"Set Your Admin PIN":"Admin Login"}</div>
+                <div style={{fontSize:12,color:GRAY,marginTop:4}}>{isFirst?"Create a 4-digit PIN to protect your dashboard":"Enter your PIN to access the dashboard"}</div>
+              </div>
+              <div style={{marginBottom:16}}>
+                <div style={{fontSize:12,fontWeight:700,color:GRAY,marginBottom:5,letterSpacing:.5}}>YOUR PIN</div>
+                <div style={{position:"relative"}}>
+                  <input type={showP?"text":"password"} value={pin} onChange={e=>setPin(e.target.value.replace(/\D/g,"").slice(0,8))} placeholder="Enter PIN"
+                    onKeyDown={e=>e.key==="Enter"&&tryAdmin()}
+                    style={{width:"100%",padding:"12px 44px 12px 14px",borderRadius:10,border:"1.5px solid #E5E7EB",fontSize:20,letterSpacing:8,outline:"none",boxSizing:"border-box",background:"#FAFAFA",textAlign:"center"}}/>
+                  <button onClick={()=>setShowP(s=>!s)} type="button" style={{position:"absolute",right:12,top:"50%",transform:"translateY(-50%)",background:"none",border:"none",cursor:"pointer",fontSize:18,color:GRAY}}>{showP?"🙈":"👁️"}</button>
+                </div>
+              </div>
+              {err&&<div style={{color:RED,fontSize:13,marginBottom:12,textAlign:"center",background:"#FEF2F2",padding:"8px 12px",borderRadius:8}}>{err}</div>}
+              <Btn full onClick={tryAdmin} disabled={pin.length<4}>{isFirst?"Set PIN & Enter 🔓":"Unlock Dashboard 🔓"}</Btn>
+            </div>
+          )}
+
+          {mode==="member"&&(
+            <div>
+              <button onClick={()=>{setMode(null);setErr("");setName("");setPass("");}} style={{background:"none",border:"none",color:O,fontWeight:700,fontSize:13,cursor:"pointer",marginBottom:20,padding:0}}>← Back</button>
+              <div style={{textAlign:"center",marginBottom:24}}>
+                <div style={{fontSize:40,marginBottom:8}}>👤</div>
+                <div style={{fontWeight:800,fontSize:18,color:DARK}}>Member Login</div>
+                <div style={{fontSize:12,color:GRAY,marginTop:4}}>Enter your name and password to view your savings</div>
+              </div>
+              <Input label="Full Name" value={name} onChange={setName} placeholder="e.g. Kwame Mensah"/>
+              <div style={{marginBottom:16}}>
+                <div style={{fontSize:12,fontWeight:700,color:GRAY,marginBottom:5,letterSpacing:.5}}>PASSWORD</div>
+                <div style={{position:"relative"}}>
+                  <input type={showP?"text":"password"} value={pass} onChange={e=>setPass(e.target.value)} placeholder="Your password"
+                    onKeyDown={e=>e.key==="Enter"&&tryMember()}
+                    style={{width:"100%",padding:"10px 44px 10px 14px",borderRadius:10,border:"1.5px solid #E5E7EB",fontSize:14,outline:"none",boxSizing:"border-box",background:"#FAFAFA"}}/>
+                  <button onClick={()=>setShowP(s=>!s)} type="button" style={{position:"absolute",right:12,top:"50%",transform:"translateY(-50%)",background:"none",border:"none",cursor:"pointer",fontSize:16,color:GRAY}}>{showP?"🙈":"👁️"}</button>
+                </div>
+              </div>
+              {err&&<div style={{color:RED,fontSize:13,marginBottom:12,textAlign:"center",background:"#FEF2F2",padding:"8px 12px",borderRadius:8}}>{err}</div>}
+              <Btn full onClick={tryMember} disabled={!name.trim()||!pass.trim()} color={BLUE}>Login →</Btn>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── MEMBER PORTAL ─────────────────────────────────────────────────────────────
+function MemberPortal({member,payments,settings,members,onLogout}){
+  const [tab,setTab]=useState("home");
+  const mp=payments[member.id]||{};
+  const paidMonths=Object.values(mp).filter(v=>v==="paid").length;
+  const totalSaved=paidMonths*settings.amount;
+  const target=12*settings.amount;
+  const pct=Math.min(100,(totalSaved/target)*100);
+  const groupTotal=Object.values(payments).reduce((s,p)=>s+Object.values(p||{}).filter(v=>v==="paid").length*settings.amount,0);
+  const curMonth=new Date().getMonth();
+  const isPaidThisMonth=(mp[`${settings.startYear}-${curMonth}`]==="paid");
+
+  const navItems=[{id:"home",icon:"🏠",label:"Home"},{id:"history",icon:"📅",label:"My Payments"},{id:"myid",icon:"🪪",label:"My ID"}];
+
+  return(
+    <div style={{minHeight:"100vh",background:"#F0F2F5"}}>
+      {/* Top bar */}
+      <div style={{background:`linear-gradient(135deg,${BLUE},#0EA5E9)`,padding:"0 24px",height:64,display:"flex",alignItems:"center",justifyContent:"space-between",boxShadow:"0 2px 12px rgba(0,0,0,0.1)"}}>
+        <div style={{display:"flex",alignItems:"center",gap:12}}>
+          <div style={{fontSize:24}}>🌱</div>
+          <div>
+            <div style={{fontWeight:800,fontSize:14,color:"#fff"}}>OPERATION END POVERTY</div>
+            <div style={{fontSize:11,color:"rgba(255,255,255,0.75)"}}>Member Portal</div>
+          </div>
+        </div>
+        <div style={{display:"flex",alignItems:"center",gap:12}}>
+          <Avatar name={member.name} size={34}/>
+          <button onClick={onLogout} style={{background:"rgba(255,255,255,0.2)",border:"none",borderRadius:8,padding:"6px 14px",color:"#fff",fontWeight:700,fontSize:12,cursor:"pointer"}}>Logout</button>
+        </div>
+      </div>
+
+      <div style={{maxWidth:1100,margin:"0 auto",padding:"24px 16px",display:"grid",gridTemplateColumns:"220px 1fr",gap:24}}>
+        {/* Sidebar */}
+        <div className="desktop-sidebar" style={{flexDirection:"column",gap:8,alignSelf:"start",position:"sticky",top:24}}>
+          <Card style={{marginBottom:0,padding:16,textAlign:"center"}}>
+            <Avatar name={member.name} size={56}/>
+            <div style={{fontWeight:800,fontSize:15,color:DARK,marginTop:10}}>{member.name}</div>
+            <div style={{fontSize:12,color:GRAY,marginTop:2}}>📞 {member.phone}</div>
+            <div style={{marginTop:8}}><Badge label={isPaidThisMonth?"✅ Paid this month":"⚠️ Unpaid this month"} color={isPaidThisMonth?GREEN:RED}/></div>
+          </Card>
+          {navItems.map(n=>(
+            <button key={n.id} onClick={()=>setTab(n.id)}
+              style={{width:"100%",background:tab===n.id?O+"15":"#fff",border:tab===n.id?`2px solid ${O}`:"2px solid #E5E7EB",borderRadius:12,padding:"12px 16px",cursor:"pointer",display:"flex",alignItems:"center",gap:10,marginBottom:6}}>
+              <span style={{fontSize:18}}>{n.icon}</span>
+              <span style={{fontWeight:700,fontSize:13,color:tab===n.id?O:DARK}}>{n.label}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* Content */}
+        <div>
+          {tab==="home"&&(
+            <div>
+              <div style={{fontWeight:800,fontSize:22,color:DARK,marginBottom:4}}>Hello, {member.name.split(" ")[0]}! 👋</div>
+              <div style={{fontSize:14,color:GRAY,marginBottom:20}}>Here's your savings overview for {settings.startYear}</div>
+
+              <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))",gap:14,marginBottom:16}}>
+                {[
+                  {label:"Total Saved",value:fmtGHS(totalSaved),icon:"💰",color:GREEN},
+                  {label:"Months Paid",value:`${paidMonths}/12`,icon:"✅",color:BLUE},
+                  {label:"Months Left",value:`${Math.max(0,12-paidMonths)}`,icon:"⏳",color:O},
+                  {label:"Expected at End",value:fmtGHS(target),icon:"🎯",color:"#7C3AED"},
+                ].map(({label,value,icon,color})=>(
+                  <Card key={label} style={{marginBottom:0}}>
+                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
+                      <div>
+                        <div style={{fontSize:12,color:GRAY,fontWeight:700,marginBottom:6}}>{label}</div>
+                        <div style={{fontSize:18,fontWeight:900,color:DARK}}>{value}</div>
+                      </div>
+                      <div style={{fontSize:28}}>{icon}</div>
+                    </div>
+                  </Card>
+                ))}
+              </div>
+
+              <Card>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+                  <div style={{fontWeight:800,fontSize:15,color:DARK}}>My Savings Progress</div>
+                  <div style={{fontWeight:800,fontSize:18,color:O}}>{pct.toFixed(1)}%</div>
+                </div>
+                <div style={{background:"#F0F0F0",borderRadius:8,height:14,overflow:"hidden",marginBottom:8}}>
+                  <div style={{width:`${pct}%`,height:"100%",background:`linear-gradient(90deg,${O},${OL})`,borderRadius:8,transition:"width .5s"}}/>
+                </div>
+                <div style={{display:"flex",justifyContent:"space-between",fontSize:12,color:GRAY}}>
+                  <span>Saved: {fmtGHS(totalSaved)}</span>
+                  <span>Target: {fmtGHS(target)}</span>
+                </div>
+              </Card>
+
+              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:14}}>
+                <Card style={{marginBottom:0,borderLeft:`4px solid ${isPaidThisMonth?GREEN:RED}`}}>
+                  <div style={{fontWeight:800,fontSize:14,color:DARK,marginBottom:6}}>{isPaidThisMonth?"✅ Paid this month":"⚠️ Not paid this month"}</div>
+                  <div style={{fontSize:12,color:GRAY}}>{MONTHS_FULL[curMonth]} contribution of {fmtGHS(settings.amount)}</div>
+                </Card>
+                <Card style={{marginBottom:0}}>
+                  <div style={{fontWeight:800,fontSize:14,color:DARK,marginBottom:6}}>👥 Group Total</div>
+                  <div style={{fontSize:16,fontWeight:900,color:GREEN}}>{fmtGHS(groupTotal)}</div>
+                  <div style={{fontSize:12,color:GRAY}}>{members.length} members saving</div>
+                </Card>
+              </div>
+            </div>
+          )}
+
+          {tab==="history"&&(
+            <div>
+              <div style={{fontWeight:800,fontSize:22,color:DARK,marginBottom:4}}>My Payment History</div>
+              <div style={{fontSize:14,color:GRAY,marginBottom:20}}>All contributions for {settings.startYear}</div>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(200px,1fr))",gap:12}}>
+                {MONTHS.map((m,i)=>{
+                  const key=`${settings.startYear}-${i}`;
+                  const paid=(mp[key]==="paid");
+                  return(
+                    <Card key={m} style={{marginBottom:0,borderLeft:`4px solid ${paid?GREEN:RED}`}}>
+                      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                        <div>
+                          <div style={{fontWeight:700,fontSize:14,color:DARK}}>{MONTHS_FULL[i]}</div>
+                          <div style={{fontSize:12,color:GRAY,marginTop:2}}>{fmtGHS(settings.amount)}</div>
+                        </div>
+                        <Badge label={paid?"✅ Paid":"❌ Unpaid"} color={paid?GREEN:RED}/>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+              <Card style={{marginTop:4,background:"#F0FDF4",borderLeft:`4px solid ${GREEN}`}}>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                  <div style={{fontWeight:800,fontSize:15,color:DARK}}>Total Saved So Far</div>
+                  <div style={{fontWeight:900,fontSize:20,color:GREEN}}>{fmtGHS(totalSaved)}</div>
+                </div>
+              </Card>
+            </div>
+          )}
+
+          {tab==="myid"&&(
+            <div>
+              <div style={{fontWeight:800,fontSize:22,color:DARK,marginBottom:4}}>My ID Details</div>
+              <div style={{fontSize:14,color:GRAY,marginBottom:20}}>Your registered identification information</div>
+              <Card>
+                <div style={{display:"flex",alignItems:"center",gap:16,marginBottom:20,paddingBottom:20,borderBottom:"1px solid #F0F0F0"}}>
+                  <Avatar name={member.name} size={64}/>
+                  <div>
+                    <div style={{fontWeight:900,fontSize:18,color:DARK}}>{member.name}</div>
+                    <div style={{fontSize:13,color:GRAY,marginTop:2}}>📞 {member.phone}</div>
+                    {member.momo&&<div style={{fontSize:13,color:GRAY}}>💳 MoMo: {member.momo}</div>}
+                    <div style={{fontSize:13,color:GRAY}}>📅 Joined: {member.joinDate||"—"}</div>
+                  </div>
+                </div>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:16}}>
+                  {[{label:"ID Type",value:member.idType||"—"},{label:"ID Number",value:member.idNumber||"—"}].map(({label,value})=>(
+                    <div key={label} style={{background:"#F9FAFB",borderRadius:10,padding:14}}>
+                      <div style={{fontSize:11,color:GRAY,fontWeight:700,letterSpacing:.5,marginBottom:4}}>{label.toUpperCase()}</div>
+                      <div style={{fontSize:14,fontWeight:700,color:DARK}}>{value}</div>
+                    </div>
+                  ))}
+                </div>
+                {member.idImage?(
+                  <div>
+                    <div style={{fontSize:12,fontWeight:700,color:GRAY,marginBottom:8,letterSpacing:.5}}>ID CARD IMAGE</div>
+                    <img src={member.idImage} alt="ID" style={{width:"100%",maxWidth:400,borderRadius:12,border:"2px solid #E5E7EB",display:"block"}}/>
+                  </div>
+                ):(
+                  <div style={{background:"#FFF3CD",borderRadius:10,padding:16,textAlign:"center"}}>
+                    <div style={{fontSize:28,marginBottom:6}}>🪪</div>
+                    <div style={{fontSize:13,color:"#856404",fontWeight:700}}>No ID image on file</div>
+                    <div style={{fontSize:12,color:"#856404",marginTop:4}}>Contact your administrator to upload your ID</div>
+                  </div>
+                )}
+              </Card>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Mobile bottom nav */}
+      <div className="mobile-nav" style={{position:"fixed",bottom:0,left:0,right:0,background:"#fff",borderTop:"1px solid #E5E7EB",zIndex:100}}>
+        {navItems.map(n=>(
+          <button key={n.id} onClick={()=>setTab(n.id)} style={{flex:1,padding:"10px 0 8px",background:"none",border:"none",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:3}}>
+            <span style={{fontSize:20}}>{n.icon}</span>
+            <span style={{fontSize:10,fontWeight:700,color:tab===n.id?BLUE:GRAY}}>{n.label}</span>
+            {tab===n.id&&<div style={{width:20,height:3,borderRadius:2,background:BLUE}}/>}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ── ADMIN APP ─────────────────────────────────────────────────────────────────
+function AdminApp(){
+  const [tab,setTab]=useState("home");
+  const [members,setMembers]=useState([]);
+  const [payments,setPayments]=useState({});
+  const [settings,setSettings]=useState({amount:200,period:"Monthly",startYear:new Date().getFullYear()});
+  const [sidebarOpen,setSidebarOpen]=useState(false);
+  const [loading,setLoading]=useState(true);
+  const [syncStatus,setSyncStatus]=useState("synced"); // synced | syncing | error
+
+  useEffect(()=>{
+    (async()=>{
+      setLoading(true);
+      const data=await dbLoad();
+      setMembers(data.members);
+      setPayments(data.payments);
+      setSettings(data.settings);
+      setLoading(false);
+    })();
+  },[]);
+
+  const saveMembers=async d=>{
+    setMembers(d);
+    setSyncStatus("syncing");
+    await dbSaveMembers(d);
+    setSyncStatus("synced");
+  };
+  const savePayments=async d=>{
+    setPayments(d);
+    setSyncStatus("syncing");
+    await dbSavePayments(d);
+    setSyncStatus("synced");
+  };
+  const saveSettings=async d=>{
+    setSettings(d);
+    setSyncStatus("syncing");
+    await dbSaveSettings(d);
+    setSyncStatus("synced");
+  };
+
+  if(loading) return(
+    <div style={{minHeight:"100vh",background:"#F0F2F5",display:"flex",alignItems:"center",justifyContent:"center",flexDirection:"column",gap:16}}>
+      <div style={{fontSize:52}}>🌱</div>
+      <div style={{fontWeight:800,fontSize:18,color:"#CC4400"}}>OPERATION END POVERTY</div>
+      <div style={{fontSize:14,color:"#6B7280"}}>Loading your data...</div>
+      <div style={{width:48,height:48,border:"4px solid #E5E7EB",borderTop:"4px solid #CC4400",borderRadius:"50%",animation:"spin 1s linear infinite"}}/>
+      <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
+    </div>
+  );
+
+  const totalExpected=members.length*settings.amount*12;
+  const totalCollected=Object.values(payments).reduce((s,p)=>s+Object.values(p||{}).filter(v=>v==="paid").length*settings.amount,0);
+
+  const navItems=[
+    {id:"home",icon:"🏠",label:"Dashboard"},
+    {id:"members",icon:"👥",label:"Members"},
+    {id:"payments",icon:"💰",label:"Payments"},
+    {id:"reports",icon:"📊",label:"Reports"},
+    {id:"remind",icon:"📲",label:"Reminders"},
+    {id:"idcard",icon:"🪪",label:"ID Records"},
+    {id:"backup",icon:"💾",label:"Backup"},
+    {id:"settings",icon:"⚙️",label:"Settings"},
+  ];
+
+  return(
+    <div style={{minHeight:"100vh",background:"#F0F2F5",display:"flex",flexDirection:"column"}}>
+      {/* Top navbar */}
+      <div style={{background:`linear-gradient(135deg,${O},${OL})`,height:64,display:"flex",alignItems:"center",padding:"0 24px",boxShadow:"0 2px 12px rgba(0,0,0,0.12)",position:"sticky",top:0,zIndex:200}}>
+        <button className="mobile-nav" onClick={()=>setSidebarOpen(s=>!s)} style={{background:"rgba(255,255,255,0.2)",border:"none",borderRadius:8,padding:"6px 10px",color:"#fff",fontSize:18,cursor:"pointer",marginRight:12,display:"none"}}>☰</button>
+        <div style={{display:"flex",alignItems:"center",gap:10,flex:1}}>
+          <div style={{fontSize:28}}>🌱</div>
+          <div>
+            <div style={{fontWeight:900,fontSize:15,color:"#fff",letterSpacing:.5}}>OPERATION END POVERTY</div>
+            <div style={{fontSize:11,color:"rgba(255,255,255,0.75)"}}>Admin Dashboard</div>
+          </div>
+        </div>
+        <div style={{display:"flex",alignItems:"center",gap:12}}>
+          <div style={{textAlign:"right",display:"none"}} className="desktop-sidebar">
+            <div style={{fontSize:12,color:"rgba(255,255,255,0.8)"}}>Administrator</div>
+            <div style={{fontSize:11,color:"rgba(255,255,255,0.6)"}}>Full Access</div>
+          </div>
+          <div style={{fontSize:12,color:"rgba(255,255,255,0.85)",fontWeight:600,background:"rgba(255,255,255,0.15)",padding:"4px 10px",borderRadius:20,display:"flex",alignItems:"center",gap:5}}>
+            {syncStatus==="syncing"?<>⏳ Syncing...</>:syncStatus==="error"?<>⚠️ Offline</>:<>☁️ Synced</>}
+          </div>
+          <div style={{width:36,height:36,borderRadius:"50%",background:"rgba(255,255,255,0.25)",display:"flex",alignItems:"center",justifyContent:"center",color:"#fff",fontWeight:800,fontSize:14}}>A</div>
+        </div>
+      </div>
+
+      <div style={{display:"flex",flex:1,maxWidth:1300,width:"100%",margin:"0 auto",padding:"0 0"}}>
+        {/* Sidebar */}
+        <div className="desktop-sidebar" style={{width:220,flexDirection:"column",background:"#fff",padding:"20px 12px",borderRight:"1px solid #E5E7EB",position:"sticky",top:64,height:"calc(100vh - 64px)",overflowY:"auto",alignSelf:"flex-start"}}>
+          {navItems.map(n=>(
+            <button key={n.id} onClick={()=>setTab(n.id)}
+              style={{width:"100%",background:tab===n.id?O+"15":"transparent",border:"none",borderRadius:10,padding:"11px 14px",cursor:"pointer",display:"flex",alignItems:"center",gap:10,marginBottom:4,textAlign:"left"}}>
+              <span style={{fontSize:18}}>{n.icon}</span>
+              <span style={{fontWeight:700,fontSize:13,color:tab===n.id?O:DARK}}>{n.label}</span>
+              {tab===n.id&&<div style={{marginLeft:"auto",width:4,height:20,background:O,borderRadius:2}}/>}
+            </button>
+          ))}
+          <div style={{marginTop:"auto",paddingTop:20,borderTop:"1px solid #F0F0F0"}}>
+            <div style={{fontSize:11,color:GRAY,textAlign:"center",lineHeight:1.5}}>Together we save.<br/>Together we rise. 🌱</div>
+          </div>
+        </div>
+
+        {/* Mobile sidebar overlay */}
+        {sidebarOpen&&(
+          <div onClick={()=>setSidebarOpen(false)} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",zIndex:300}}>
+            <div onClick={e=>e.stopPropagation()} style={{width:240,height:"100%",background:"#fff",padding:"20px 12px",overflowY:"auto"}}>
+              <div style={{fontWeight:800,fontSize:15,color:O,marginBottom:16,paddingLeft:4}}>MENU</div>
+              {navItems.map(n=>(
+                <button key={n.id} onClick={()=>{setTab(n.id);setSidebarOpen(false);}}
+                  style={{width:"100%",background:tab===n.id?O+"15":"transparent",border:"none",borderRadius:10,padding:"12px 14px",cursor:"pointer",display:"flex",alignItems:"center",gap:10,marginBottom:4}}>
+                  <span style={{fontSize:18}}>{n.icon}</span>
+                  <span style={{fontWeight:700,fontSize:13,color:tab===n.id?O:DARK}}>{n.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Main content */}
+        <div style={{flex:1,padding:"24px 20px",overflowX:"hidden"}}>
+          {tab==="home"&&<AdminHome members={members} payments={payments} settings={settings} totalCollected={totalCollected} totalExpected={totalExpected} setTab={setTab}/>}
+          {tab==="members"&&<AdminMembers members={members} saveMembers={saveMembers} payments={payments} settings={settings}/>}
+          {tab==="payments"&&<AdminPayments members={members} payments={payments} savePayments={savePayments} settings={settings}/>}
+          {tab==="reports"&&<AdminReports members={members} payments={payments} settings={settings} totalCollected={totalCollected} totalExpected={totalExpected}/>}
+          {tab==="remind"&&<AdminRemind members={members} payments={payments} settings={settings}/>}
+          {tab==="idcard"&&<AdminIDCards members={members} saveMembers={saveMembers}/>}
+          {tab==="backup"&&<AdminBackup members={members} payments={payments} settings={settings} saveMembers={saveMembers} savePayments={savePayments} saveSettings={saveSettings}/>}
+          {tab==="settings"&&<AdminSettings settings={settings} saveSettings={saveSettings}/>}
+        </div>
+      </div>
+
+      {/* Mobile bottom nav */}
+      <div className="mobile-nav" style={{position:"fixed",bottom:0,left:0,right:0,background:"#fff",borderTop:"1px solid #E5E7EB",zIndex:100,paddingBottom:"env(safe-area-inset-bottom)"}}>
+        {navItems.slice(0,5).map(n=>(
+          <button key={n.id} onClick={()=>setTab(n.id)} style={{flex:1,padding:"8px 0 6px",background:"none",border:"none",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:2}}>
+            <span style={{fontSize:17}}>{n.icon}</span>
+            <span style={{fontSize:8,fontWeight:700,color:tab===n.id?O:GRAY}}>{n.label}</span>
+            {tab===n.id&&<div style={{width:14,height:3,borderRadius:2,background:O}}/>}
+          </button>
+        ))}
+        <button onClick={()=>setSidebarOpen(true)} style={{flex:1,padding:"8px 0 6px",background:"none",border:"none",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:2}}>
+          <span style={{fontSize:17}}>⋯</span>
+          <span style={{fontSize:8,fontWeight:700,color:GRAY}}>More</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ── ADMIN: HOME DASHBOARD ─────────────────────────────────────────────────────
+function AdminHome({members,payments,settings,totalCollected,totalExpected,setTab}){
+  const pct=totalExpected>0?Math.min(100,(totalCollected/totalExpected)*100):0;
+  const cur=new Date().getMonth();
+  const unpaid=members.filter(m=>(payments[m.id]||{})[`${settings.startYear}-${cur}`]!=="paid");
+  const paid=members.filter(m=>(payments[m.id]||{})[`${settings.startYear}-${cur}`]==="paid");
+
+  return(
+    <div>
+      <div style={{marginBottom:24}}>
+        <div style={{fontWeight:900,fontSize:24,color:DARK}}>Welcome back, Admin 👋</div>
+        <div style={{fontSize:14,color:GRAY,marginTop:4}}>Here's your Operation End Poverty overview</div>
+      </div>
+
+      {/* KPI cards */}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:16,marginBottom:20}}>
+        {[
+          {label:"Total Members",value:members.length,icon:"👥",color:BLUE,sub:"Active savers"},
+          {label:"Total Collected",value:fmtGHS(totalCollected),icon:"💰",color:GREEN,sub:"This cycle"},
+          {label:"Paid This Month",value:`${paid.length}/${members.length}`,icon:"✅",color:O,sub:MONTHS_FULL[cur]},
+          {label:"Pending This Month",value:unpaid.length,icon:"⚠️",color:RED,sub:"Need reminders"},
+        ].map(({label,value,icon,color,sub})=>(
+          <Card key={label} style={{marginBottom:0,borderTop:`4px solid ${color}`}}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8}}>
+              <div style={{fontSize:11,fontWeight:700,color:GRAY,letterSpacing:.5}}>{label.toUpperCase()}</div>
+              <div style={{fontSize:28}}>{icon}</div>
+            </div>
+            <div style={{fontSize:24,fontWeight:900,color:DARK}}>{value}</div>
+            <div style={{fontSize:12,color:GRAY,marginTop:4}}>{sub}</div>
+          </Card>
+        ))}
+      </div>
+
+      {/* Progress */}
+      <Card>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+          <div style={{fontWeight:800,fontSize:16,color:DARK}}>Annual Savings Progress</div>
+          <div style={{fontWeight:900,fontSize:20,color:O}}>{pct.toFixed(1)}%</div>
+        </div>
+        <div style={{background:"#F0F0F0",borderRadius:10,height:16,overflow:"hidden",marginBottom:10}}>
+          <div style={{width:`${pct}%`,height:"100%",background:`linear-gradient(90deg,${O},${OL})`,borderRadius:10,transition:"width .5s"}}/>
+        </div>
+        <div style={{display:"flex",justifyContent:"space-between",fontSize:13,color:GRAY}}>
+          <span>Collected: <b style={{color:GREEN}}>{fmtGHS(totalCollected)}</b></span>
+          <span>Expected: <b>{fmtGHS(totalExpected)}</b></span>
+        </div>
+      </Card>
+
+      {/* Two columns */}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(280px,1fr))",gap:16}}>
+        {/* Unpaid */}
+        <Card style={{borderLeft:`4px solid ${RED}`}}>
+          <div style={{fontWeight:800,fontSize:15,color:DARK,marginBottom:12}}>⚠️ Unpaid — {MONTHS_FULL[cur]}</div>
+          {unpaid.length===0?<div style={{color:GREEN,fontWeight:700,fontSize:13}}>🎉 Everyone has paid this month!</div>:
+            unpaid.slice(0,5).map(m=>(
+              <div key={m.id} style={{display:"flex",alignItems:"center",gap:10,marginBottom:10}}>
+                <Avatar name={m.name} size={34}/>
+                <div style={{flex:1}}><div style={{fontSize:13,fontWeight:700,color:DARK}}>{m.name}</div><div style={{fontSize:11,color:GRAY}}>{m.phone}</div></div>
+                <Badge label="Unpaid" color={RED}/>
+              </div>
+            ))
+          }
+          {unpaid.length>5&&<div style={{fontSize:12,color:GRAY,marginTop:4}}>+{unpaid.length-5} more</div>}
+          {unpaid.length>0&&<div style={{marginTop:12}}><Btn sm onClick={()=>setTab("remind")} color={RED} icon="📲">Send Reminders</Btn></div>}
+        </Card>
+
+        {/* Quick actions */}
+        <Card>
+          <div style={{fontWeight:800,fontSize:15,color:DARK,marginBottom:12}}>⚡ Quick Actions</div>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+            {[
+              {label:"Add Member",icon:"➕",t:"members",color:O},
+              {label:"Record Payment",icon:"✅",t:"payments",color:GREEN},
+              {label:"View Reports",icon:"📊",t:"reports",color:BLUE},
+              {label:"Send Reminder",icon:"📲",t:"remind",color:"#7C3AED"},
+              {label:"ID Records",icon:"🪪",t:"idcard",color:"#D97706"},
+              {label:"Backup Data",icon:"💾",t:"backup",color:GRAY},
+            ].map(({label,icon,t,color})=>(
+              <button key={label} onClick={()=>setTab(t)}
+                style={{background:color+"12",border:`1.5px solid ${color}22`,borderRadius:12,padding:"12px 8px",cursor:"pointer",textAlign:"center"}}>
+                <div style={{fontSize:22,marginBottom:4}}>{icon}</div>
+                <div style={{fontSize:11,fontWeight:700,color:DARK}}>{label}</div>
+              </button>
+            ))}
+          </div>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+// ── ADMIN: MEMBERS ────────────────────────────────────────────────────────────
+function AdminMembers({members,saveMembers,payments,settings}){
+  const [showModal,setShowModal]=useState(false);
+  const [form,setForm]=useState({name:"",phone:"",momo:"",joinDate:"",password:""});
+  const [editing,setEditing]=useState(null);
+  const [search,setSearch]=useState("");
+  const [showPass,setShowPass]=useState({});
+
+  function totalPaid(id){return Object.values(payments[id]||{}).filter(v=>v==="paid").length*settings.amount;}
+  function paidMonths(id){return Object.values(payments[id]||{}).filter(v=>v==="paid").length;}
+
+  function submit(){
+    if(!form.name.trim()||!form.phone.trim()||!form.password.trim())return;
+    if(editing!==null){saveMembers(members.map((m,i)=>i===editing?{...m,...form}:m));setEditing(null);}
+    else saveMembers([...members,{...form,id:Date.now().toString(),joinDate:form.joinDate||new Date().toISOString().slice(0,10)}]);
+    setForm({name:"",phone:"",momo:"",joinDate:"",password:""});setShowModal(false);
+  }
+
+  const filtered=members.filter(m=>m.name.toLowerCase().includes(search.toLowerCase())||m.phone.includes(search));
+
+  return(
+    <div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:20,flexWrap:"wrap",gap:10}}>
+        <div>
+          <div style={{fontWeight:900,fontSize:22,color:DARK}}>Members</div>
+          <div style={{fontSize:13,color:GRAY}}>{members.length} registered members</div>
+        </div>
+        <Btn onClick={()=>{setShowModal(true);setEditing(null);setForm({name:"",phone:"",momo:"",joinDate:"",password:""});}} icon="➕">Add Member</Btn>
+      </div>
+
+      <Card style={{marginBottom:16}}>
+        <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="🔍  Search by name or phone..."
+          style={{width:"100%",padding:"10px 14px",borderRadius:10,border:"1.5px solid #E5E7EB",fontSize:14,outline:"none",background:"#FAFAFA"}}/>
+      </Card>
+
+      {filtered.length===0&&<div style={{textAlign:"center",color:GRAY,padding:60,fontSize:15}}>{members.length===0?"No members yet. Add your first member! 👆":"No members found."}</div>}
+
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(280px,1fr))",gap:14}}>
+        {filtered.map((m,i)=>{
+          const realIdx=members.findIndex(x=>x.id===m.id);
+          return(
+            <Card key={m.id} style={{marginBottom:0}}>
+              <div style={{display:"flex",alignItems:"flex-start",gap:12}}>
+                <Avatar name={m.name} size={48}/>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{fontWeight:800,fontSize:15,color:DARK}}>{m.name}</div>
+                  <div style={{fontSize:12,color:GRAY,marginTop:2}}>📞 {m.phone}</div>
+                  {m.momo&&<div style={{fontSize:12,color:GRAY}}>💳 {m.momo}</div>}
+                  <div style={{fontSize:12,color:GRAY}}>📅 {m.joinDate||"—"}</div>
+                  <div style={{display:"flex",gap:6,marginTop:8,flexWrap:"wrap"}}>
+                    <Badge label={`${fmtGHS(totalPaid(m.id))} saved`} color={GREEN}/>
+                    <Badge label={`${paidMonths(m.id)}/12 months`} color={BLUE}/>
+                  </div>
+                  <div style={{fontSize:11,marginTop:6,display:"flex",alignItems:"center",gap:6}}>
+                    <span style={{color:m.password?GREEN:RED,fontWeight:700}}>{m.password?"🔐 Password set":"⚠️ No password"}</span>
+                    {m.password&&<button onClick={()=>setShowPass(s=>({...s,[m.id]:!s[m.id]}))} style={{background:"none",border:"none",cursor:"pointer",fontSize:11,color:GRAY,padding:0}}>{showPass[m.id]?`(${m.password}) 🙈`:"(show 👁️)"}</button>}
+                  </div>
+                </div>
+              </div>
+              <div style={{display:"flex",gap:8,marginTop:12,paddingTop:12,borderTop:"1px solid #F0F0F0"}}>
+                <Btn sm outline onClick={()=>{setEditing(realIdx);setForm({name:m.name,phone:m.phone,momo:m.momo||"",joinDate:m.joinDate||"",password:m.password||""});setShowModal(true);}}>✏️ Edit</Btn>
+                <Btn sm outline color={RED} onClick={()=>{if(window.confirm(`Remove ${m.name}?`))saveMembers(members.filter(x=>x.id!==m.id));}}>🗑️ Remove</Btn>
+              </div>
+            </Card>
+          );
+        })}
+      </div>
+
+      {showModal&&(
+        <Modal title={editing!==null?"Edit Member":"Add New Member"} onClose={()=>{setShowModal(false);setEditing(null);}}>
+          <Input label="Full Name *" value={form.name} onChange={v=>setForm(f=>({...f,name:v}))} placeholder="e.g. Kwame Mensah"/>
+          <Input label="Phone Number *" value={form.phone} onChange={v=>setForm(f=>({...f,phone:v}))} placeholder="0244000000" type="tel"/>
+          <Input label="MoMo Number" value={form.momo} onChange={v=>setForm(f=>({...f,momo:v}))} placeholder="Same or different" type="tel"/>
+          <Input label="Date Joined" value={form.joinDate} onChange={v=>setForm(f=>({...f,joinDate:v}))} type="date"/>
+          <Input label="Member Password *" value={form.password} onChange={v=>setForm(f=>({...f,password:v}))} placeholder="Set login password for this member" hint="Share this password with the member so they can log in"/>
+          <div style={{display:"flex",gap:10,marginTop:4}}>
+            <Btn full onClick={submit} disabled={!form.name.trim()||!form.phone.trim()||!form.password.trim()}>{editing!==null?"Save Changes ✓":"Add Member ✓"}</Btn>
+            <Btn outline onClick={()=>{setShowModal(false);setEditing(null);}}>Cancel</Btn>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ── ADMIN: PAYMENTS ───────────────────────────────────────────────────────────
+function AdminPayments({members,payments,savePayments,settings}){
+  const [sel,setSel]=useState(new Date().getMonth());
+  function toggle(id,status){const k=`${settings.startYear}-${sel}`;savePayments({...payments,[id]:{...(payments[id]||{}),[k]:status}});}
+  function getStatus(id){return(payments[id]||{})[`${settings.startYear}-${sel}`]||"unpaid";}
+  const paidCount=members.filter(m=>getStatus(m.id)==="paid").length;
+
+  return(
+    <div>
+      <div style={{marginBottom:20}}>
+        <div style={{fontWeight:900,fontSize:22,color:DARK}}>Record Payments</div>
+        <div style={{fontSize:13,color:GRAY}}>Mark contributions for each member</div>
+      </div>
+      <Card>
+        <div style={{fontWeight:700,fontSize:14,color:DARK,marginBottom:12}}>Select Month</div>
+        <div style={{display:"flex",flexWrap:"wrap",gap:8,marginBottom:14}}>
+          {MONTHS.map((m,i)=>(
+            <button key={m} onClick={()=>setSel(i)}
+              style={{padding:"7px 14px",borderRadius:20,border:"2px solid",borderColor:sel===i?O:"#E5E7EB",background:sel===i?O:"#fff",color:sel===i?"#fff":DARK,fontWeight:700,fontSize:13,cursor:"pointer"}}>
+              {m}
+            </button>
+          ))}
+        </div>
+        <div style={{background:"#FFF3CD",borderRadius:10,padding:"10px 16px",fontSize:14,fontWeight:700,color:O}}>
+          {paidCount} of {members.length} members paid for {MONTHS_FULL[sel]} {settings.startYear}
+        </div>
+      </Card>
+
+      {members.length===0&&<div style={{textAlign:"center",color:GRAY,padding:60}}>Add members first 👥</div>}
+
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(260px,1fr))",gap:12}}>
+        {members.map(m=>{
+          const status=getStatus(m.id);
+          return(
+            <Card key={m.id} style={{marginBottom:0,borderLeft:`4px solid ${status==="paid"?GREEN:RED}`}}>
+              <div style={{display:"flex",alignItems:"center",gap:12}}>
+                <Avatar name={m.name} size={42}/>
+                <div style={{flex:1}}>
+                  <div style={{fontWeight:700,fontSize:14,color:DARK}}>{m.name}</div>
+                  <div style={{fontSize:12,color:GRAY}}>{fmtGHS(settings.amount)}</div>
+                </div>
+                <div style={{display:"flex",gap:8}}>
+                  <button onClick={()=>toggle(m.id,"paid")}
+                    style={{padding:"7px 14px",borderRadius:20,border:"2px solid",borderColor:status==="paid"?GREEN:"#E5E7EB",background:status==="paid"?GREEN:"#fff",color:status==="paid"?"#fff":GRAY,fontWeight:700,fontSize:13,cursor:"pointer"}}>✅</button>
+                  <button onClick={()=>toggle(m.id,"unpaid")}
+                    style={{padding:"7px 14px",borderRadius:20,border:"2px solid",borderColor:status==="unpaid"?RED:"#E5E7EB",background:status==="unpaid"?RED:"#fff",color:status==="unpaid"?"#fff":GRAY,fontWeight:700,fontSize:13,cursor:"pointer"}}>❌</button>
+                </div>
+              </div>
+            </Card>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ── ADMIN: REPORTS ────────────────────────────────────────────────────────────
+function AdminReports({members,payments,settings,totalCollected,totalExpected}){
+  function mTotal(id){return Object.values(payments[id]||{}).filter(v=>v==="paid").length*settings.amount;}
+  function mMonths(id){return Object.values(payments[id]||{}).filter(v=>v==="paid").length;}
+  function monthTotal(i){return members.filter(m=>(payments[m.id]||{})[`${settings.startYear}-${i}`]==="paid").length*settings.amount;}
+  const sorted=[...members].sort((a,b)=>mTotal(b.id)-mTotal(a.id));
+
+  return(
+    <div>
+      <div style={{marginBottom:20}}>
+        <div style={{fontWeight:900,fontSize:22,color:DARK}}>Reports & Analytics</div>
+        <div style={{fontSize:13,color:GRAY}}>Financial overview for {settings.startYear}</div>
+      </div>
+
+      <Card style={{background:`linear-gradient(135deg,${O},${OL})`,marginBottom:16}}>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:16}}>
+          {[
+            {label:"Total Collected",value:fmtGHS(totalCollected)},
+            {label:"Total Expected",value:fmtGHS(totalExpected)},
+            {label:"Progress",value:`${totalExpected>0?((totalCollected/totalExpected)*100).toFixed(1):0}%`},
+            {label:"Active Members",value:members.length},
+          ].map(({label,value})=>(
+            <div key={label}>
+              <div style={{fontSize:11,color:"rgba(255,255,255,0.75)",fontWeight:700,marginBottom:4}}>{label.toUpperCase()}</div>
+              <div style={{fontSize:20,fontWeight:900,color:"#fff"}}>{value}</div>
+            </div>
+          ))}
+        </div>
+        <div style={{background:"rgba(255,255,255,0.2)",borderRadius:8,height:10,marginTop:16}}>
+          <div style={{width:`${totalExpected>0?Math.min(100,(totalCollected/totalExpected)*100):0}%`,height:"100%",background:"#fff",borderRadius:8}}/>
+        </div>
+      </Card>
+
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(300px,1fr))",gap:16}}>
+        <Card style={{marginBottom:0}}>
+          <div style={{fontWeight:800,fontSize:15,color:DARK,marginBottom:16}}>Monthly Breakdown</div>
+          {MONTHS.map((m,i)=>{
+            const amt=monthTotal(i);
+            const pct=members.length>0?(amt/(members.length*settings.amount))*100:0;
+            return(
+              <div key={m} style={{marginBottom:10}}>
+                <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}>
+                  <div style={{fontSize:13,fontWeight:700,color:DARK,width:36}}>{m}</div>
+                  <div style={{flex:1,margin:"0 10px"}}>
+                    <div style={{background:"#F0F0F0",borderRadius:4,height:8,overflow:"hidden"}}>
+                      <div style={{width:`${pct}%`,height:"100%",background:pct===100?GREEN:O,borderRadius:4,transition:"width .4s"}}/>
+                    </div>
+                  </div>
+                  <div style={{fontSize:12,color:amt>0?GREEN:GRAY,fontWeight:700,width:90,textAlign:"right"}}>{fmtGHS(amt)}</div>
+                </div>
+              </div>
+            );
+          })}
+        </Card>
+
+        <Card style={{marginBottom:0}}>
+          <div style={{fontWeight:800,fontSize:15,color:DARK,marginBottom:16}}>Member Leaderboard</div>
+          {sorted.length===0&&<div style={{color:GRAY,fontSize:13}}>No members yet.</div>}
+          {sorted.map((m,idx)=>(
+            <div key={m.id} style={{display:"flex",alignItems:"center",gap:10,marginBottom:12,paddingBottom:12,borderBottom:idx<sorted.length-1?"1px solid #F0F0F0":"none"}}>
+              <div style={{width:28,height:28,borderRadius:"50%",background:idx===0?"#F59E0B22":idx===1?"#9CA3AF22":"#F9FAFB",display:"flex",alignItems:"center",justifyContent:"center",fontWeight:900,fontSize:12,color:idx===0?"#F59E0B":idx===1?"#6B7280":GRAY,flexShrink:0}}>#{idx+1}</div>
+              <Avatar name={m.name} size={38}/>
+              <div style={{flex:1}}>
+                <div style={{fontSize:13,fontWeight:700,color:DARK}}>{m.name}</div>
+                <div style={{fontSize:11,color:GRAY}}>{mMonths(m.id)} months paid</div>
+              </div>
+              <div style={{textAlign:"right"}}>
+                <div style={{fontSize:14,fontWeight:900,color:GREEN}}>{fmtGHS(mTotal(m.id))}</div>
+              </div>
+            </div>
+          ))}
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+// ── ADMIN: REMINDERS ──────────────────────────────────────────────────────────
+function AdminRemind({members,payments,settings}){
+  const [monthIdx,setMonthIdx]=useState(new Date().getMonth());
+  const [msgType,setMsgType]=useState("unpaid");
+  function getStatus(id){return(payments[id]||{})[`${settings.startYear}-${monthIdx}`]||"unpaid";}
+  const unpaid=members.filter(m=>getStatus(m.id)!=="paid");
+  const paid=members.filter(m=>getStatus(m.id)==="paid");
+  function buildMsg(m){
+    const mo=MONTHS_FULL[monthIdx];
+    if(msgType==="unpaid")return`Hello ${m.name.split(" ")[0]} 👋,\n\nThis is a reminder from *Operation End Poverty* that your contribution of *GH₵ ${settings.amount}* for *${mo}* has not yet been received.\n\nKindly send your payment to my MoMo number as soon as possible.\n\n_Together we save. Together we rise._ 🌱`;
+    return`Hello ${m.name.split(" ")[0]} 🎉,\n\nThank you for your contribution of *GH₵ ${settings.amount}* for *${mo}*! Your commitment is building a better future. Keep it up! 💪\n\n*Operation End Poverty* 🌱`;
+  }
+  function sendWA(m){
+    const msg=encodeURIComponent(buildMsg(m));
+    const phone=(m.phone||"").replace(/\D/g,"");
+    const intl=phone.startsWith("0")?"233"+phone.slice(1):phone;
+    window.open(`https://wa.me/${intl}?text=${msg}`,"_blank");
+  }
+  const list=msgType==="unpaid"?unpaid:paid;
+
+  return(
+    <div>
+      <div style={{marginBottom:20}}>
+        <div style={{fontWeight:900,fontSize:22,color:DARK}}>Send Reminders</div>
+        <div style={{fontSize:13,color:GRAY}}>WhatsApp reminders for members</div>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(300px,1fr))",gap:16,marginBottom:16}}>
+        <Card style={{marginBottom:0}}>
+          <div style={{fontWeight:700,fontSize:14,color:DARK,marginBottom:10}}>Select Month</div>
+          <select value={monthIdx} onChange={e=>setMonthIdx(Number(e.target.value))}
+            style={{width:"100%",padding:"10px 14px",borderRadius:10,border:"1.5px solid #E5E7EB",fontSize:14,background:"#FAFAFA"}}>
+            {MONTHS_FULL.map((m,i)=><option key={m} value={i}>{m} {settings.startYear}</option>)}
+          </select>
+        </Card>
+        <Card style={{marginBottom:0}}>
+          <div style={{fontWeight:700,fontSize:14,color:DARK,marginBottom:10}}>Message Type</div>
+          <div style={{display:"flex",gap:10}}>
+            {[{key:"unpaid",label:`⚠️ Unpaid (${unpaid.length})`,color:RED},{key:"paid",label:`✅ Paid (${paid.length})`,color:GREEN}].map(({key,label,color})=>(
+              <button key={key} onClick={()=>setMsgType(key)}
+                style={{flex:1,padding:"10px",borderRadius:10,border:"2px solid",borderColor:msgType===key?color:"#E5E7EB",background:msgType===key?color+"15":"#fff",color:msgType===key?color:GRAY,fontWeight:700,fontSize:13,cursor:"pointer"}}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </Card>
+      </div>
+
+      {list.length===0&&<div style={{textAlign:"center",color:GRAY,padding:60}}>{msgType==="unpaid"?"🎉 Everyone has paid this month!":"No payments recorded yet."}</div>}
+
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(300px,1fr))",gap:14}}>
+        {list.map(m=>(
+          <Card key={m.id} style={{marginBottom:0}}>
+            <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:12}}>
+              <Avatar name={m.name} size={40}/>
+              <div style={{flex:1}}>
+                <div style={{fontWeight:700,fontSize:14,color:DARK}}>{m.name}</div>
+                <div style={{fontSize:12,color:GRAY}}>📞 {m.phone}</div>
+              </div>
+              <button onClick={()=>sendWA(m)} style={{background:"#25D366",color:"#fff",border:"none",borderRadius:10,padding:"8px 16px",fontWeight:700,fontSize:13,cursor:"pointer",display:"flex",alignItems:"center",gap:6}}>
+                <span>💬</span> WhatsApp
+              </button>
+            </div>
+            <div style={{background:"#F9FAFB",borderRadius:10,padding:12,fontSize:12,color:GRAY,whiteSpace:"pre-wrap",lineHeight:1.7,maxHeight:120,overflow:"auto"}}>{buildMsg(m)}</div>
+          </Card>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ── ADMIN: ID CARDS ───────────────────────────────────────────────────────────
+function AdminIDCards({members,saveMembers}){
+  const [selected,setSelected]=useState(null);
+  const [editing,setEditing]=useState(false);
+  const [form,setForm]=useState({idType:"Ghana Card (NIA)",idNumber:"",idImage:""});
+  const [search,setSearch]=useState("");
+  const [imgModal,setImgModal]=useState(null);
+
+  const filtered=members.filter(m=>m.name.toLowerCase().includes(search.toLowerCase())||(m.phone||"").includes(search));
+  const viewing=selected?members.find(m=>m.id===selected):null;
+  const viewingIdx=selected?members.findIndex(m=>m.id===selected):-1;
+
+  function openMember(m){setSelected(m.id);setForm({idType:m.idType||"Ghana Card (NIA)",idNumber:m.idNumber||"",idImage:m.idImage||""});setEditing(false);}
+  function handleImg(e){const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=ev=>setForm(f=>({...f,idImage:ev.target.result}));r.readAsDataURL(f);}
+  function saveID(){saveMembers(members.map(m=>m.id===selected?{...m,...form}:m));setEditing(false);}
+  const hasID=viewing&&(viewing.idNumber||viewing.idImage);
+
+  return(
+    <div>
+      <div style={{marginBottom:20}}>
+        <div style={{fontWeight:900,fontSize:22,color:DARK}}>National ID Records</div>
+        <div style={{fontSize:13,color:GRAY}}>Manage member identification documents</div>
+      </div>
+
+      {viewing?(
+        <div>
+          <button onClick={()=>{setSelected(null);setEditing(false);}} style={{background:"none",border:"none",color:O,fontWeight:700,fontSize:14,cursor:"pointer",marginBottom:20,padding:0}}>← Back to list</button>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(300px,1fr))",gap:16}}>
+            <Card>
+              <div style={{display:"flex",alignItems:"center",gap:14,marginBottom:16,paddingBottom:16,borderBottom:"1px solid #F0F0F0"}}>
+                <Avatar name={viewing.name} size={56}/>
+                <div>
+                  <div style={{fontWeight:800,fontSize:17,color:DARK}}>{viewing.name}</div>
+                  <div style={{fontSize:13,color:GRAY}}>Member #{String(viewingIdx+1).padStart(3,"0")}</div>
+                  <div style={{fontSize:13,color:GRAY}}>📞 {viewing.phone}</div>
+                </div>
+              </div>
+              {!editing?(
+                <div>
+                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:14}}>
+                    {[{label:"ID Type",value:viewing.idType||"—"},{label:"ID Number",value:viewing.idNumber||"—"}].map(({label,value})=>(
+                      <div key={label} style={{background:"#F9FAFB",borderRadius:10,padding:12}}>
+                        <div style={{fontSize:11,color:GRAY,fontWeight:700,marginBottom:4,letterSpacing:.5}}>{label.toUpperCase()}</div>
+                        <div style={{fontSize:13,fontWeight:700,color:DARK}}>{value}</div>
+                      </div>
+                    ))}
+                  </div>
+                  {!hasID&&<div style={{background:"#FFF3CD",borderRadius:8,padding:10,fontSize:12,color:"#856404",marginBottom:12,textAlign:"center"}}>⚠️ No ID details recorded yet</div>}
+                  <Btn full onClick={()=>setEditing(true)} icon={hasID?"✏️":"➕"}>{hasID?"Edit ID Details":"Add ID Details"}</Btn>
+                </div>
+              ):(
+                <div>
+                  <div style={{fontSize:12,fontWeight:700,color:GRAY,marginBottom:6,letterSpacing:.5}}>ID TYPE</div>
+                  <select value={form.idType} onChange={e=>setForm(f=>({...f,idType:e.target.value}))}
+                    style={{width:"100%",padding:"10px 14px",borderRadius:10,border:"1.5px solid #E5E7EB",fontSize:14,background:"#FAFAFA",marginBottom:14}}>
+                    {ID_TYPES.map(t=><option key={t} value={t}>{t}</option>)}
+                  </select>
+                  <Input label="ID Number" value={form.idNumber} onChange={v=>setForm(f=>({...f,idNumber:v}))} placeholder="e.g. GHA-000000000-0"/>
+                  <div style={{marginBottom:14}}>
+                    <div style={{fontSize:12,fontWeight:700,color:GRAY,marginBottom:6,letterSpacing:.5}}>UPLOAD ID IMAGE</div>
+                    {form.idImage?(
+                      <div>
+                        <img src={form.idImage} alt="Preview" style={{width:"100%",maxHeight:160,objectFit:"cover",borderRadius:10,border:"2px solid #E5E7EB",marginBottom:8}}/>
+                        <Btn sm outline color={RED} onClick={()=>setForm(f=>({...f,idImage:""}))}>🗑️ Remove</Btn>
+                      </div>
+                    ):(
+                      <label style={{display:"block",background:"#F9FAFB",border:"2px dashed #E5E7EB",borderRadius:10,padding:20,textAlign:"center",cursor:"pointer"}}>
+                        <div style={{fontSize:28,marginBottom:4}}>📷</div>
+                        <div style={{fontSize:13,fontWeight:700,color:O}}>Click to upload ID image</div>
+                        <div style={{fontSize:11,color:GRAY,marginTop:2}}>Photo, scan, or screenshot</div>
+                        <input type="file" accept="image/*" onChange={handleImg} style={{display:"none"}}/>
+                      </label>
+                    )}
+                  </div>
+                  <div style={{display:"flex",gap:10}}>
+                    <Btn full onClick={saveID} disabled={!form.idNumber.trim()}>Save ✓</Btn>
+                    <Btn outline onClick={()=>setEditing(false)}>Cancel</Btn>
+                  </div>
+                </div>
+              )}
+            </Card>
+            {viewing.idImage&&!editing&&(
+              <Card style={{marginBottom:0}}>
+                <div style={{fontWeight:700,fontSize:14,color:DARK,marginBottom:12}}>ID Card Image</div>
+                <img src={viewing.idImage} alt="ID" onClick={()=>setImgModal(viewing.idImage)}
+                  style={{width:"100%",borderRadius:12,border:"2px solid #E5E7EB",cursor:"zoom-in"}}/>
+                <div style={{fontSize:11,color:GRAY,marginTop:8,textAlign:"center"}}>Click to enlarge</div>
+              </Card>
+            )}
+          </div>
+          <div style={{display:"flex",gap:10,marginTop:16}}>
+            {viewingIdx>0&&<Btn sm outline onClick={()=>openMember(members[viewingIdx-1])}>← Prev</Btn>}
+            {viewingIdx<members.length-1&&<Btn sm onClick={()=>openMember(members[viewingIdx+1])}>Next →</Btn>}
+          </div>
+        </div>
+      ):(
+        <div>
+          <Card style={{marginBottom:16}}>
+            <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="🔍  Search member..."
+              style={{width:"100%",padding:"10px 14px",borderRadius:10,border:"1.5px solid #E5E7EB",fontSize:14,outline:"none",background:"#FAFAFA"}}/>
+          </Card>
+          {members.length===0&&<div style={{textAlign:"center",color:GRAY,padding:60}}>Add members first 👥</div>}
+          {members.length>0&&(
+            <Card style={{background:"#F0FDF4",marginBottom:16}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                <div style={{fontWeight:700,fontSize:14,color:DARK}}>{members.filter(m=>m.idNumber||m.idImage).length} of {members.length} members have ID on record</div>
+                <Badge label={`${Math.round((members.filter(m=>m.idNumber||m.idImage).length/members.length)*100)}%`} color={GREEN}/>
+              </div>
+              <div style={{background:"#D1FAE5",borderRadius:6,height:8,marginTop:10,overflow:"hidden"}}>
+                <div style={{width:`${members.length>0?(members.filter(m=>m.idNumber||m.idImage).length/members.length)*100:0}%`,height:"100%",background:GREEN,borderRadius:6}}/>
+              </div>
+            </Card>
+          )}
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(260px,1fr))",gap:12}}>
+            {filtered.map(m=>{
+              const ri=members.findIndex(x=>x.id===m.id);
+              const hasRec=m.idNumber||m.idImage;
+              return(
+                <Card key={m.id} style={{cursor:"pointer",marginBottom:0}} >
+                  <div style={{display:"flex",alignItems:"center",gap:12}} onClick={()=>openMember(m)}>
+                    {m.idImage?<img src={m.idImage} alt="" style={{width:46,height:46,borderRadius:"50%",objectFit:"cover",border:`2px solid ${O}`,flexShrink:0}}/>:<Avatar name={m.name} size={46}/>}
+                    <div style={{flex:1}}>
+                      <div style={{fontWeight:800,fontSize:14,color:DARK}}>{m.name}</div>
+                      <div style={{fontSize:11,color:GRAY}}>Member #{String(ri+1).padStart(3,"0")}</div>
+                      <div style={{marginTop:4}}><Badge label={hasRec?`✅ ${m.idType||"ID"} recorded`:"⚠️ No ID recorded"} color={hasRec?GREEN:RED}/></div>
+                    </div>
+                    <div style={{color:O,fontWeight:700,fontSize:13}}>→</div>
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      {imgModal&&(
+        <div onClick={()=>setImgModal(null)} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.85)",zIndex:999,display:"flex",alignItems:"center",justifyContent:"center",padding:20}}>
+          <div style={{maxWidth:600,width:"100%"}}>
+            <img src={imgModal} alt="ID Full" style={{width:"100%",borderRadius:16,boxShadow:"0 8px 32px rgba(0,0,0,0.5)"}}/>
+            <div style={{textAlign:"center",marginTop:12,color:"#fff",fontSize:13}}>Click anywhere to close</div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── ADMIN: BACKUP ─────────────────────────────────────────────────────────────
+function AdminBackup({members,payments,settings,saveMembers,savePayments,saveSettings}){
+  const [restoreText,setRestoreText]=useState("");
+  const [msg,setMsg]=useState(null);
+
+  function exportBackup(){
+    const data={members,payments,settings,exportedAt:new Date().toISOString(),version:"2.0"};
+    const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement("a");
+    a.href=url;a.download=`OEP_Backup_${new Date().toISOString().slice(0,10)}.json`;a.click();
+    URL.revokeObjectURL(url);
+    setMsg({type:"success",text:"✅ Backup downloaded successfully! Save it to Google Drive or WhatsApp yourself a copy."});
+  }
+
+  function importBackup(){
+    try{
+      const data=JSON.parse(restoreText);
+      if(!data.members||!data.payments)throw new Error();
+      if(!window.confirm(`Restore backup from ${data.exportedAt?new Date(data.exportedAt).toLocaleDateString():"unknown date"}? This will replace all current data.`))return;
+      saveMembers(data.members);savePayments(data.payments);
+      if(data.settings)saveSettings(data.settings);
+      setRestoreText("");
+      setMsg({type:"success",text:"✅ Data restored successfully!"});
+    }catch{setMsg({type:"error",text:"❌ Invalid backup file. Please select a valid OEP backup."});}
+  }
+
+  function handleFile(e){const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=ev=>setRestoreText(ev.target.result);r.readAsText(f);}
+
+  return(
+    <div>
+      <div style={{marginBottom:20}}>
+        <div style={{fontWeight:900,fontSize:22,color:DARK}}>Backup & Restore</div>
+        <div style={{fontSize:13,color:GRAY}}>Keep your data safe — back up regularly</div>
+      </div>
+
+      {msg&&(
+        <div style={{background:msg.type==="success"?"#D1FAE5":"#FEE2E2",borderRadius:12,padding:"14px 16px",marginBottom:16,fontSize:14,color:msg.type==="success"?GREEN:RED,fontWeight:700,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+          <span>{msg.text}</span>
+          <button onClick={()=>setMsg(null)} style={{background:"none",border:"none",cursor:"pointer",fontSize:18,color:GRAY}}>✕</button>
+        </div>
+      )}
+
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(300px,1fr))",gap:16}}>
+        <Card style={{borderTop:`4px solid ${GREEN}`,marginBottom:0}}>
+          <div style={{fontWeight:800,fontSize:16,color:DARK,marginBottom:4}}>💾 Export Backup</div>
+          <div style={{fontSize:13,color:GRAY,marginBottom:14}}>Download all your data as a JSON file</div>
+          <div style={{background:"#F0FDF4",borderRadius:10,padding:14,marginBottom:14}}>
+            <div style={{fontWeight:700,fontSize:14,color:DARK}}>{members.length} members · {Object.keys(payments).length} payment records</div>
+            <div style={{fontSize:12,color:GRAY,marginTop:2}}>{(JSON.stringify({members,payments,settings}).length/1024).toFixed(1)} KB</div>
+          </div>
+          <Btn full onClick={exportBackup} color={GREEN} icon="⬇️">Download Backup</Btn>
+        </Card>
+
+        <Card style={{borderTop:`4px solid ${BLUE}`,marginBottom:0}}>
+          <div style={{fontWeight:800,fontSize:16,color:DARK,marginBottom:4}}>📂 Restore Backup</div>
+          <div style={{fontSize:13,color:GRAY,marginBottom:14}}>Upload a previously saved backup file</div>
+          <label style={{display:"block",background:"#EFF6FF",border:"2px dashed #BFDBFE",borderRadius:10,padding:20,textAlign:"center",cursor:"pointer",marginBottom:12}}>
+            <div style={{fontSize:28,marginBottom:4}}>📁</div>
+            <div style={{fontSize:13,fontWeight:700,color:BLUE}}>Click to select backup file</div>
+            <div style={{fontSize:11,color:GRAY,marginTop:2}}>OEP_Backup_*.json</div>
+            <input type="file" accept=".json" onChange={handleFile} style={{display:"none"}}/>
+          </label>
+          {restoreText&&<Btn full onClick={importBackup} color={BLUE} icon="📥">Restore This Backup</Btn>}
+        </Card>
+
+        <Card style={{background:"#FFFBEB",borderLeft:`4px solid #F59E0B`,marginBottom:0}}>
+          <div style={{fontWeight:800,fontSize:15,color:DARK,marginBottom:10}}>💡 Backup Tips</div>
+          {["Back up at least once a week","Send backup to yourself on WhatsApp","Save a copy to Google Drive","Always back up before clearing browser data"].map((t,i)=>(
+            <div key={i} style={{fontSize:13,color:DARK,marginBottom:8,display:"flex",gap:8}}><span style={{color:"#F59E0B"}}>•</span>{t}</div>
+          ))}
+        </Card>
+
+        <Card style={{borderTop:`4px solid ${RED}`,marginBottom:0}}>
+          <div style={{fontWeight:800,fontSize:16,color:RED,marginBottom:4}}>⚠️ Danger Zone</div>
+          <div style={{fontSize:13,color:GRAY,marginBottom:14}}>Permanently delete all data. Export a backup first!</div>
+          <Btn full outline color={RED} onClick={()=>{if(window.confirm("⚠️ Delete ALL data? This cannot be undone!")){saveMembers([]);savePayments({});setMsg({type:"success",text:"All data cleared."});}}} icon="🗑️">Clear All Data</Btn>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+// ── ADMIN: SETTINGS ───────────────────────────────────────────────────────────
+function AdminSettings({settings,saveSettings}){
+  const [form,setForm]=useState(settings);
+  const [saved,setSaved]=useState(false);
+  const [newPin,setNewPin]=useState("");
+  const [confirmPin,setConfirmPin]=useState("");
+  const [pinMsg,setPinMsg]=useState(null);
+
+  function saveGeneral(){saveSettings(form);setSaved(true);setTimeout(()=>setSaved(false),2000);}
+
+  async function changePin(){
+    if(newPin.length<4){setPinMsg({type:"error",text:"PIN must be at least 4 digits"});return;}
+    if(newPin!==confirmPin){setPinMsg({type:"error",text:"PINs do not match"});return;}
+    const h=await hashPin(newPin);
+    window.storage.set("oep_admin_pin",h);
+    setNewPin("");setConfirmPin("");
+    setPinMsg({type:"success",text:"✅ Admin PIN updated successfully!"});
+  }
+
+  return(
+    <div>
+      <div style={{marginBottom:20}}>
+        <div style={{fontWeight:900,fontSize:22,color:DARK}}>Settings</div>
+        <div style={{fontSize:13,color:GRAY}}>Configure your savings group</div>
+      </div>
+
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(300px,1fr))",gap:16}}>
+        <Card style={{marginBottom:0}}>
+          <div style={{fontWeight:800,fontSize:16,color:DARK,marginBottom:16}}>⚙️ Group Settings</div>
+          <Input label="Contribution Amount (GH₵)" value={String(form.amount)} onChange={v=>setForm(f=>({...f,amount:Number(v)||0}))} type="number" placeholder="200"/>
+          <div style={{marginBottom:16}}>
+            <div style={{fontSize:12,fontWeight:700,color:GRAY,marginBottom:5,letterSpacing:.5}}>CONTRIBUTION FREQUENCY</div>
+            <select value={form.period} onChange={e=>setForm(f=>({...f,period:e.target.value}))}
+              style={{width:"100%",padding:"10px 14px",borderRadius:10,border:"1.5px solid #E5E7EB",fontSize:14,background:"#FAFAFA"}}>
+              {["Weekly","Biweekly","Monthly"].map(p=><option key={p} value={p}>{p}</option>)}
+            </select>
+          </div>
+          <Input label="Savings Year" value={String(form.startYear)} onChange={v=>setForm(f=>({...f,startYear:Number(v)||new Date().getFullYear()}))} type="number" placeholder="2025"/>
+          <Btn full onClick={saveGeneral} color={saved?GREEN:O}>{saved?"✅ Saved!":"Save Settings"}</Btn>
+        </Card>
+
+        <Card style={{marginBottom:0}}>
+          <div style={{fontWeight:800,fontSize:16,color:DARK,marginBottom:16}}>🔐 Change Admin PIN</div>
+          <Input label="New PIN" value={newPin} onChange={v=>setNewPin(v.replace(/\D/g,"").slice(0,8))} type="password" placeholder="Enter new PIN"/>
+          <Input label="Confirm PIN" value={confirmPin} onChange={v=>setConfirmPin(v.replace(/\D/g,"").slice(0,8))} type="password" placeholder="Confirm new PIN"/>
+          {pinMsg&&<div style={{background:pinMsg.type==="success"?"#D1FAE5":"#FEE2E2",borderRadius:8,padding:"8px 12px",fontSize:13,color:pinMsg.type==="success"?GREEN:RED,marginBottom:12,fontWeight:700}}>{pinMsg.text}</div>}
+          <Btn full onClick={changePin} disabled={newPin.length<4||newPin!==confirmPin}>Update PIN 🔐</Btn>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+// ── ROOT ──────────────────────────────────────────────────────────────────────
+function Root(){
+  const [auth,setAuth]=useState(null);
+  const [memberData,setMemberData]=useState(null);
+
+  if(!auth){
+    return <LoginScreen
+      onAdmin={()=>setAuth("admin")}
+      onMember={m=>{setMemberData(m);setAuth("member");}}/>;
+  }
+  if(auth==="member"){
+    const [mData,setMData]=useState(null);
+    useEffect(()=>{
+      dbLoad().then(d=>{
+        // Refresh member data from latest DB
+        const freshMember=d.members.find(m=>m.id===memberData.id)||memberData;
+        setMData({member:freshMember,payments:d.payments,settings:d.settings,members:d.members});
+      });
+    },[]);
+    if(!mData) return(
+      <div style={{minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",flexDirection:"column",gap:12}}>
+        <div style={{fontSize:40}}>🌱</div>
+        <div style={{fontSize:14,color:"#6B7280"}}>Loading your dashboard...</div>
+        <div style={{width:40,height:40,border:"4px solid #E5E7EB",borderTop:"4px solid #0369A1",borderRadius:"50%",animation:"spin 1s linear infinite"}}/>
+        <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
+      </div>
+    );
+    return <MemberPortal member={mData.member} payments={mData.payments} settings={mData.settings} members={mData.members} onLogout={()=>setAuth(null)}/>;
+  }
+  return <AdminApp onLogout={()=>setAuth(null)}/>;
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<Root/>);
+</script>
+</body>
+</html>
